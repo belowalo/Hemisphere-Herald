@@ -107,7 +107,25 @@ const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
 
+    if (url.pathname === "/api/story-archive") {
+      if (request.method !== "GET") return new Response(null, { status: 405, headers: { Allow: "GET" } });
+      const scope = url.searchParams.get("scope") ?? "";
+      const key = url.searchParams.get("key") ?? "";
+      if (!scope || scope.length > 100 || !/^[\p{L}\p{N}-]+$/u.test(scope) || !/^[a-f0-9]{16}$/.test(key)) {
+        return Response.json({ error: "Unknown archive entry." }, { status: 404 });
+      }
+      return proxyOracleLiveServer(env, `/api/story-archive?${new URLSearchParams({ scope, key })}`);
+    }
     if (url.pathname === "/api/live-news") {
+      if (url.searchParams.get("scope") === "country-live") {
+        if (request.method !== "GET") return new Response(null, { status: 405, headers: { Allow: "GET" } });
+        const country = url.searchParams.get("country");
+        if (!country || !loadWorldDirectory().some((entry) => entry.name === country)) {
+          return Response.json({ error: "Unknown map country." }, { status: 404 });
+        }
+        const params = new URLSearchParams({ scope: "country-live", country });
+        return proxyOracleLiveServer(env, `/api/live-news?${params}`);
+      }
       if (url.searchParams.get("scope") === "world-live") {
         return proxyOracleLiveServer(
           env,
@@ -186,4 +204,20 @@ const worker = {
   },
 };
 
-export default worker;
+const hemisphereWorker = {
+  scheduled: worker.scheduled,
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const response = await worker.fetch(request, env, ctx);
+    const headers = new Headers(response.headers);
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+    headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  },
+};
+
+export default hemisphereWorker;

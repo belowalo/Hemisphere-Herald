@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_PREPARED_GLOBAL_ARTICLES,
   MAX_PREPARED_COUNTRY_EVENTS,
+  decodeLiveWorldView,
   mergeLatestPreparedCountryFeedSources,
   mergePreparedCountryFeedSnapshots,
   prepareCompleteWorldSnapshot,
@@ -27,6 +28,24 @@ function liveArticle(id: string, title: string): LiveArticle {
 }
 
 describe("prepared minute world state", () => {
+  it("rejects a partial live index and skips an unchanged complete feed", () => {
+    const generatedAt = new Date().toISOString();
+    const directory: MapCountry[] = [{ mapId: "124", name: "Canada", events: [] }];
+    const encode = (countries: MapNewsCountryPayload[]) =>
+      new TextEncoder().encode(JSON.stringify({
+        scope: "world-live",
+        generatedAt,
+        global: { generatedAt, articles: [] },
+        countries,
+      })).buffer;
+
+    expect(() => decodeLiveWorldView(encode([]), directory, "")).toThrow(/incomplete/);
+    const complete = encode([{ countryName: "Canada", generatedAt, available: false, articles: [] }]);
+    expect(decodeLiveWorldView(complete, directory, generatedAt)).toBeNull();
+    expect(decodeLiveWorldView(complete, directory, "")?.countryFeeds.Canada.updatedAt)
+      .toBe(generatedAt);
+  });
+
   it("publishes all countries and maps fresh global reporting before release", () => {
     const generatedAt = new Date().toISOString();
     const directory: MapCountry[] = [
@@ -457,6 +476,7 @@ describe("prepared minute world state", () => {
       scoringInput: {
         ...baseEvent.scoringInput,
         independentSourceCount: 8,
+        reportingOriginCount: 8,
         articlesPerHour: 3,
         articleCount: 8,
         coverageWindowHours: 2,

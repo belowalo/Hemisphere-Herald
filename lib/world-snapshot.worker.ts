@@ -1,29 +1,20 @@
 /// <reference lib="webworker" />
 
-import { buildLiveWorldView } from "@/lib/world-snapshot";
-import type {
-  LiveNewsPayload,
-  MapCountry,
-  MapNewsPayload,
-} from "@/lib/types";
+import { decodeLiveWorldView } from "@/lib/world-snapshot";
+import type { MapCountry } from "@/lib/types";
 
 interface SnapshotWorkerRequest {
-  generatedAt: string;
-  global: LiveNewsPayload;
+  bytes: ArrayBuffer;
   countries: MapCountry[];
-  payloads: MapNewsPayload["countries"];
+  latestGeneratedAt: string;
 }
 
 self.onmessage = (event: MessageEvent<SnapshotWorkerRequest>) => {
   try {
+    const { bytes, countries, latestGeneratedAt } = event.data;
     self.postMessage({
       ok: true,
-      payload: buildLiveWorldView(
-        event.data.global,
-        event.data.payloads,
-        event.data.countries,
-        event.data.generatedAt,
-      ),
+      payload: decodeLiveWorldView(bytes, countries, latestGeneratedAt),
     });
   } catch (error) {
     self.postMessage({

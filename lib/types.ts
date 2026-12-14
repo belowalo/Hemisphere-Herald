@@ -57,6 +57,8 @@ export interface Article {
 
 export interface ScoringInput {
   independentSourceCount: number;
+  reportingOriginCount?: number;
+  mentionedCountryCount?: number;
   affectedCountryCount: number;
   ageHours: number;
   articlesPerHour: number;
@@ -71,12 +73,20 @@ export interface ScoringComponents {
   geographicReach: number;
 }
 
+export interface ReportingEvidence {
+  publisher: string;
+  publishedAt: string;
+  urlKey: string;
+  excerptKey?: string;
+}
+
 export interface Event {
   id: string;
   headline: string;
   summary: string;
   category: Category;
   matchedPublisherCount?: number;
+  reportingEvidence?: ReportingEvidence[];
   importanceScore: number;
   importanceLabel: SignalLabel;
   geographicScope: GeographicScope;
@@ -138,11 +148,26 @@ export interface LiveNewsPayload {
   articles: LiveArticle[];
 }
 
+export interface CountryScan {
+  attempts: number;
+  succeeded: number;
+  matches: number;
+}
+
+export interface CountryCoverage {
+  lastCheckedAt: string | null;
+  scanStatus: "ok" | "partial" | "failed" | "unknown";
+  latestArticleAt: string | null;
+  usingRetainedArticles: boolean;
+}
+
 export interface MapNewsCountryPayload {
   countryName: string;
   generatedAt: string;
   available: boolean;
   articles: LiveArticle[];
+  scan?: CountryScan;
+  coverage?: CountryCoverage;
 }
 
 export interface MapNewsPayload {
@@ -163,6 +188,7 @@ export interface LiveWorldNewsPayload {
 }
 
 export interface PreparedNewsFeed {
+  coverage?: CountryCoverage;
   events: Event[];
   updatedAt: string | null;
   provider: string | null;

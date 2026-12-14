@@ -1,4 +1,4 @@
-import { countrySearchTerms, textMatchesCountry } from "./country-terms";
+import { countrySearchTerms, textMatchesCountry, textMatchesCountryName } from "./country-terms";
 import { categoryColor } from "./scoring";
 import type { Event, MapCountry } from "./types";
 
@@ -181,8 +181,9 @@ export function countriesMentionedByEvent(
     event.headline,
     ...event.articles.map((article) => article.headline),
   ].join(" ");
+  const candidates = candidateCountries(searchableText, countries);
   const mentioned = countries.filter((country) =>
-    textMatchesCountry(searchableText, termsForCountry(country.name)),
+    candidates.has(country) && textMatchesCountry(searchableText, termsForCountry(country.name)),
   );
   if (
     anchorCountry &&
@@ -195,6 +196,83 @@ export function countriesMentionedByEvent(
     mentioned.push(anchorCountry);
   }
   return mentioned;
+}
+
+const scoringMentionPatterns = new Map<string, RegExp>();
+
+function normalizeMentionText(text: string) {
+  return text.replace(/[-\u2010-\u2014]+/gu, " ").replace(/\s+/gu, " ");
+}
+
+function candidateCountries(text: string, countries: MapCountry[]) {
+  const candidates = new Set<MapCountry>();
+  const index = countryMentionIndex(countries);
+  for (const token of text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) {
+    for (const country of index.get(token) ?? []) candidates.add(country);
+  }
+  return candidates;
+}
+
+function scoringMentionPattern(term: string) {
+  const cached = scoringMentionPatterns.get(term);
+  if (cached) return cached;
+  const literal = normalizeMentionText(term).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const flags = /^[A-Z]{2,3}$/.test(term) ? "gu" : "giu";
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${literal}(?![\\p{L}\\p{N}])`, flags);
+  scoringMentionPatterns.set(term, pattern);
+  return pattern;
+}
+
+const scoringMentionsByDirectory = new WeakMap<MapCountry[], Map<string, number>>();
+
+export function countHeadlineCountryMentions(headline: string, countries: MapCountry[]) {
+  let cache = scoringMentionsByDirectory.get(countries);
+  if (!cache) {
+    cache = new Map();
+    scoringMentionsByDirectory.set(countries, cache);
+  }
+  const cached = cache.get(headline);
+  if (cached !== undefined) return cached;
+  if (cache.size > 10_000) cache.clear();
+  const count = findHeadlineCountryMentions(headline, countries);
+  cache.set(headline, count);
+  return count;
+}
+
+function findHeadlineCountryMentions(headline: string, countries: MapCountry[]) {
+  const text = normalizeMentionText(headline);
+  const matches: Array<{ name: string; start: number; end: number }> = [];
+  for (const country of candidateCountries(text, countries)) {
+    const terms = termsForCountry(country.name);
+    if (textMatchesCountry(headline, terms) && !textMatchesCountryName(headline, country.name)) continue;
+    for (const term of terms) {
+      for (const match of text.matchAll(scoringMentionPattern(term))) {
+        matches.push({ name: country.name, start: match.index, end: match.index + match[0].length });
+      }
+    }
+  }
+  const names = new Set(matches.filter((match) => !matches.some((other) => other.name !== match.name &&
+    other.start <= match.start && other.end >= match.end)).map((match) => match.name));
+  return names.size;
+}
+
+const mentionIndexes = new WeakMap<MapCountry[], Map<string, Set<MapCountry>>>();
+
+function countryMentionIndex(countries: MapCountry[]) {
+  const cached = mentionIndexes.get(countries);
+  if (cached) return cached;
+  const index = new Map<string, Set<MapCountry>>();
+  for (const country of countries) {
+    for (const term of termsForCountry(country.name)) {
+      const firstWord = term.toLowerCase().match(/[\p{L}\p{N}]+/u)?.[0];
+      if (!firstWord) continue;
+      const candidates = index.get(firstWord) ?? new Set<MapCountry>();
+      candidates.add(country);
+      index.set(firstWord, candidates);
+    }
+  }
+  mentionIndexes.set(countries, index);
+  return index;
 }
 
 const countryTermsCache = new Map<string, string[]>();

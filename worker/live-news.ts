@@ -779,7 +779,7 @@ function googleCountryProvider(
   broaderSearch = false,
   internationalSearch = false,
 ): NewsProvider {
-  const queryTerm = COUNTRY_NEWS_QUERY_OVERRIDES[countryName] ?? countryName;
+  const queryTerm = COUNTRY_NEWS_QUERY_OVERRIDES[canonicalCountryName(countryName)] ?? countryName;
   const locale = internationalSearch
     ? { language: "en", region: "US" }
     : googleNewsLocaleForCountry(countryName);
@@ -797,7 +797,7 @@ function googleCountryProvider(
       url.searchParams.set(
         "q",
         internationalSearch
-          ? `"${countryName}" when:7d`
+          ? `"${canonicalCountryName(countryName)}" when:7d`
           : broaderSearch
           ? `${queryTerm} when:7d`
           : `"${queryTerm}" when:3d`,
@@ -854,7 +854,7 @@ const BING_WORLD_PROVIDER = bingNewsProvider(
 );
 
 function countryBingProviders(countryName: string) {
-  const currentTerm = COUNTRY_NEWS_QUERY_OVERRIDES[countryName] ?? countryName;
+  const currentTerm = COUNTRY_NEWS_QUERY_OVERRIDES[canonicalCountryName(countryName)] ?? countryName;
   const alternateTerm =
     countrySearchTerms(countryName)
       .filter((term) => term !== countryName && term !== currentTerm)
@@ -1073,14 +1073,17 @@ async function fetchMapCountry(
   const successful = relevantResults.filter(
     (result) => result.ok && result.articles.length,
   );
+  const articles = mergeRankedArticles(successful, MAX_MAP_ARTICLES_PER_COUNTRY);
   return {
     countryName: requestedCountry,
     generatedAt: new Date().toISOString(),
-    available: successful.length > 0,
-    articles: mergeRankedArticles(
-      successful,
-      MAX_MAP_ARTICLES_PER_COUNTRY,
-    ),
+    available: articles.length > 0,
+    articles,
+    scan: {
+      attempts: results.length,
+      succeeded: results.filter((result) => result.ok).length,
+      matches: articles.length,
+    },
   };
 }
 
@@ -1125,7 +1128,7 @@ function articleIsCurrent(article: CandidateArticle) {
   return age >= -6 * 60 * 60 * 1_000 && age <= MAX_ARTICLE_AGE_MS;
 }
 
-async function fetchProvider(
+export async function fetchProvider(
   provider: NewsProvider,
   scope: "country" | "global" | "event",
   countryName: string | null,
@@ -1133,29 +1136,50 @@ async function fetchProvider(
   fetchImpl: FetchImplementation,
 ): Promise<ProviderResult> {
   const providerUrl = provider.url(scope, countryName);
+  const controller = new AbortController();
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
-    const response = await fetchImpl(providerUrl, {
-      headers: {
-        Accept:
-          "application/rss+xml, application/json;q=0.9, application/xml;q=0.8, text/xml;q=0.7",
-        "User-Agent": "HemisphereHerald/1.1 (live news metadata reader)",
-      },
-      signal: AbortSignal.timeout(provider.timeoutMs),
-    });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-    const advertisedLength = Number(response.headers.get("content-length"));
-    if (
-      Number.isFinite(advertisedLength) &&
-      advertisedLength > MAX_PROVIDER_BYTES
-    ) {
-      throw new Error("response too large");
-    }
-    const body = await response.text();
-    if (body.length > MAX_PROVIDER_BYTES) {
-      throw new Error("response too large");
-    }
+    // Bound the whole download, including response.text(). An abort signal
+    // alone does not guarantee that an underlying promise settles.
+    const download = async () => {
+      const response = await fetchImpl(providerUrl, {
+        headers: {
+          Accept:
+            "application/rss+xml, application/json;q=0.9, application/xml;q=0.8, text/xml;q=0.7",
+          "User-Agent": "HemisphereHerald/1.1 (live news metadata reader)",
+        },
+        signal: controller.signal,
+      });
+      controller.signal.throwIfAborted();
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const advertisedLength = Number(response.headers.get("content-length"));
+      if (
+        Number.isFinite(advertisedLength) &&
+        advertisedLength > MAX_PROVIDER_BYTES
+      ) {
+        void response.body?.cancel().catch(() => undefined);
+        throw new Error("response too large");
+      }
+      const body = await response.text();
+      controller.signal.throwIfAborted();
+      if (body.length > MAX_PROVIDER_BYTES) {
+        throw new Error("response too large");
+      }
+      return body;
+    };
+    const body = await Promise.race([
+      download(),
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => {
+          const error = new Error(`Provider deadline exceeded (${provider.timeoutMs}ms)`);
+          controller.abort(error);
+          reject(error);
+        }, provider.timeoutMs);
+      }),
+    ]);
     const parsed = provider.parse(body).filter(articleIsCurrent);
     if (!parsed.length) throw new Error("no parseable articles");
     const articles =
@@ -1184,6 +1208,8 @@ async function fetchProvider(
       articles: [],
       error: message,
     };
+  } finally {
+    if (deadline !== undefined) clearTimeout(deadline);
   }
 }
 

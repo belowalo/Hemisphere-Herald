@@ -48,6 +48,39 @@ const payload: LiveNewsPayload = {
 };
 
 describe("live news normalization", () => {
+  it("credits a shared substantial excerpt once across publishers and merges", () => {
+    const title = "Canada wildfire response expands after new emergency orders";
+    const description = "Emergency crews opened extra shelters across the province after officials extended evacuation orders for several communities.";
+    const [left, right] = payload.articles.map((article, index) => ({
+      ...article, title, description, publishedAt: `2026-07-24T2${index}:00:00.000Z`,
+    }));
+    const [combined] = buildLiveEvents({ ...payload, articles: [left, right] }, null);
+    const [fromLeft] = buildLiveEvents({ ...payload, articles: [left] }, null);
+    const [fromRight] = buildLiveEvents({ ...payload, articles: [right] }, null);
+    const merged = mergeCanonicalEvents(fromLeft, fromRight);
+    const enriched = enrichEventWithCoverage(fromLeft, { ...payload, articles: [right] });
+
+    for (const event of [combined, merged, enriched]) {
+      expect(event.articles).toHaveLength(2);
+      expect(event.scoringInput.independentSourceCount).toBe(2);
+      expect(event.scoringInput.reportingOriginCount).toBe(1);
+      expect(event.scoringComponents.reportingMomentum).toBe(0);
+    }
+  });
+
+  it("keeps different publisher reports with a shared headline as distinct origins", () => {
+    const title = "Canada wildfire response expands after new emergency orders";
+    const [event] = buildLiveEvents({
+      ...payload,
+      articles: payload.articles.map((article) => ({
+        ...article,
+        title,
+        description: `${title} ${article.publisherName}`,
+      })),
+    }, null);
+    expect(event.scoringInput.reportingOriginCount).toBe(2);
+  });
+
   it("rejects the Rostov drone report for Kazakhstan and keeps its actual countries", () => {
     const droneReport: LiveNewsPayload = {
       ...payload,
@@ -405,6 +438,20 @@ describe("live news normalization", () => {
     );
   });
 
+  it("does not use an unrelated provider description as a story summary", () => {
+    const title = "Canada and India clinch trade deal with farm tariff concessions";
+    const [event] = buildLiveEvents({
+      ...payload,
+      articles: [{
+        ...payload.articles[0],
+        title,
+        description: "Sunday Scrum | Is the $477M Stellantis deal a gamble?",
+      }],
+    }, null);
+
+    expect(event?.summary).toBe(`${title}.`);
+  });
+
   it("matches rewritten country and global headlines to one occurrence", () => {
     const countryEvent = buildLiveEvents(
       {
@@ -456,6 +503,56 @@ describe("live news normalization", () => {
     expect(canonicalEvent.affectedCountries).toContain("US");
     expect(canonicalEvent.scoringInput.independentSourceCount).toBe(2);
     expect(canonicalEvent.articles).toHaveLength(2);
+  });
+
+  it("keeps the captured Central African Republic deportation and peacekeeping stories separate", () => {
+    const headlines = [
+      ["Cuban migrant deported by US to Central African Republic", "BBC"],
+      ["Why the US is deporting Cuban migrants to the Central African Republic", "News Desk"],
+      [
+        "Lt Gen Nyone says goodbye in Birao, Central African Republic. The MINUSCA commander thanked United Nations peacekeepers and civilian staff.",
+        "Peacekeeping Desk",
+      ],
+    ];
+    const articles = headlines.map(([title, publisherName], index) => ({
+      ...payload.articles[0],
+      id: `central-african-republic-${index}`,
+      title,
+      description: title,
+      publisherName,
+      url: `https://publisher${index}.example/story`,
+      publishedAt: `2026-07-24T${23 - index}:00:00.000Z`,
+    }));
+    const country = { name: "Central African Rep.", iso2: "CF" };
+    const events = buildLiveEvents({ ...payload, articles }, country);
+    expect(events).toHaveLength(2);
+    const migration = events.find((event) => event.headline.includes("Cuban"))!;
+    const peacekeeping = events.find((event) => event.headline.includes("Nyone"))!;
+    expect(migration.articles.map((article) => article.source.publisherName)).toEqual([
+      "BBC", "News Desk",
+    ]);
+    expect(peacekeeping.articles).toHaveLength(1);
+    expect(eventsDescribeSameOccurrence(migration, peacekeeping)).toBe(false);
+    expect(mergeEventFeeds([migration], [peacekeeping])).toHaveLength(2);
+    expect(enrichEventWithCoverage(migration, { ...payload, articles }).articles).toHaveLength(2);
+  });
+
+  it("does not let one broad headline bridge otherwise unrelated incidents", () => {
+    const headlines = [
+      "Canada wildfires close Highway 1 near Hope",
+      "British Columbia wildfires close Highway 1 and emergency shelters open in Kamloops",
+      "Emergency shelters open in Kamloops after river floods",
+    ];
+    const articles = headlines.map((title, index) => ({
+      ...payload.articles[0],
+      id: `british-columbia-incident-${index}`,
+      title,
+      publisherName: `Publisher ${index}`,
+      publishedAt: `2026-07-24T${23 - index}:00:00.000Z`,
+    }));
+    const events = buildLiveEvents({ ...payload, articles }, { name: "Canada" });
+    expect(events).toHaveLength(2);
+    expect(events.find((event) => event.headline.includes("floods"))?.articles).toHaveLength(1);
   });
 
   it("uses one sorted canonical event set for deep and world-search feeds", () => {

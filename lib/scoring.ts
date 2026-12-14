@@ -12,6 +12,8 @@ const WEIGHTS = {
   geographicReach: 0.1,
 } as const;
 
+const SUSTAINED_COVERAGE_HOURS = 2;
+
 const CATEGORY_COLORS: Record<Category, string> = {
   Politics: "#a78bfa",
   Economy: "#3b82f6",
@@ -46,19 +48,24 @@ export function calculateNewsSignal(input: Partial<ScoringInput>): {
   label: SignalLabel;
   components: ScoringComponents;
 } {
-  const sourceCount = Math.max(0, input.independentSourceCount ?? 0);
+  const sourceCount = Math.max(0, input.reportingOriginCount ?? input.independentSourceCount ?? 0);
   const corroboration = clamp(
     (Math.log2(sourceCount + 1) / Math.log2(9)) * 100,
   );
-  const affectedCountryCount = Math.max(0, input.affectedCountryCount ?? 0);
+  const mentionedCountryCount = Math.max(0, input.mentionedCountryCount ?? input.affectedCountryCount ?? 0);
   const geographicReach =
-    affectedCountryCount <= 1
+    mentionedCountryCount <= 1
       ? 0
-      : clamp(((affectedCountryCount - 1) / 5) * 100);
+      : clamp(((mentionedCountryCount - 1) / 5) * 100);
   const freshness = clamp(100 - ((input.ageHours ?? 168) / 168) * 100);
-  const reportingMomentum = clamp(
-    ((input.articlesPerHour ?? 0) / 3) * 100,
+  const sustainedCoverage = clamp(
+    (input.coverageWindowHours ?? 0) / SUSTAINED_COVERAGE_HOURS,
+    0,
+    1,
   );
+  const reportingMomentum = sourceCount > 1
+    ? clamp(((input.articlesPerHour ?? 0) / 3) * 100) * sustainedCoverage
+    : 0;
 
   const components: ScoringComponents = {
     corroboration:

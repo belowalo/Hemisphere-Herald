@@ -2,7 +2,7 @@
 
 export default function ErrorPage({ reset }: { reset: () => void }) {
   return (
-    <main className="grid min-h-screen place-items-center bg-[#080d15] p-6 text-center">
+    <main className="grid min-h-screen place-items-center bg-[var(--background)] p-6 text-center">
       <div>
         <p className="font-mono text-xs uppercase tracking-[0.2em] text-[#ff7d88]">
           Signal interrupted

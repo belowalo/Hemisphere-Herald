@@ -27,6 +27,22 @@ describe("news signal scoring", () => {
     expect(result.label).toBe("Very strong");
   });
 
+  it("discounts a short burst without changing the momentum weight", () => {
+    const inputs = { independentSourceCount: 7, reportingOriginCount: 7, articlesPerHour: 3 };
+    expect(calculateNewsSignal({ ...inputs, coverageWindowHours: 2 }).components.reportingMomentum)
+      .toBe(25);
+    expect(calculateNewsSignal({ ...inputs, articlesPerHour: 60, coverageWindowHours: 1 / 60 })
+      .components.reportingMomentum).toBe(0.2);
+    expect(calculateNewsSignal({ ...inputs, reportingOriginCount: 1, coverageWindowHours: 2 })
+      .components.reportingMomentum).toBe(0);
+  });
+
+  it("scores explicit headline mentions rather than the country feed assignment", () => {
+    const input = { affectedCountryCount: 4 };
+    expect(calculateNewsSignal({ ...input, mentionedCountryCount: 1 }).components.geographicReach).toBe(0);
+    expect(calculateNewsSignal({ ...input, mentionedCountryCount: 2 }).components.geographicReach).toBe(2);
+  });
+
   it("keeps a single fresh report in the early tier", () => {
     const result = calculateNewsSignal({
       independentSourceCount: 1,

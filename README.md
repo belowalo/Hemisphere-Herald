@@ -104,12 +104,12 @@ Copy `.env.example` to `.env`. Never commit real credentials.
 
 Hemisphere Herald calculates rather than hard-codes reporting-signal labels:
 
-- 45% independent publisher corroboration
-- 25% measured reporting momentum
+- 45% estimated reporting origins
+- 25% sustained reporting momentum
 - 20% freshness over seven days
-- 10% verified geographic reach beyond one country
+- 10% countries mentioned in headlines
 
-Scores are clamped to 0–100. Labels are `Very strong` (75–100), `Strong` (55–74), `Building` (35–54), and `Early` (0–34). A single report receives no momentum points, publisher prominence does not add points, and geographic reach begins only when more than one country is explicitly identified. The score measures reporting evidence—not severity, human impact, or objective importance; see [news-signal-scoring.md](docs/news-signal-scoring.md).
+Scores are clamped to 0–100. Labels are `Very strong` (75–100), `Strong` (55–74), `Building` (35–54), and `Early` (0–34). Shared URL or excerpt evidence can group multiple publishers into one reporting origin. Momentum discounts bursts shorter than two hours. The number describes available coverage. See the [coverage signal methodology](docs/news-signal-scoring.md).
 
 ## Responsible presentation
 

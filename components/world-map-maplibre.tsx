@@ -342,7 +342,7 @@ function createMapStyle(): StyleSpecification {
       {
         id: "worldpulse-space",
         type: "background",
-        paint: { "background-color": "#050a11" },
+        paint: { "background-color": "#080608" },
       },
       {
         id: "worldpulse-satellite",
@@ -963,7 +963,7 @@ export function WorldMap({
 
   return (
     <div
-      className="world-globe relative h-full min-h-[420px] w-full overflow-hidden bg-[#050a11]"
+      className="world-globe relative h-full min-h-[420px] w-full overflow-hidden bg-[#080608]"
       data-capital-country-count={
         new Set(signalPoints.map((point) => point.country.mapId)).size
       }
@@ -983,18 +983,7 @@ export function WorldMap({
         style={{ position: "absolute", inset: 0 }}
       />
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_46%,transparent_0%,transparent_38%,rgba(2,5,9,0.12)_66%,rgba(2,5,9,0.48)_100%)]" />
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-[#050a11]/70 to-transparent" />
-      <div className="pointer-events-none absolute left-5 top-5 z-10 max-w-[260px]">
-        <div className="font-mono text-[10px] uppercase tracking-[0.24em] text-[#73e2cc]">
-          Live satellite world map
-        </div>
-        <h1 className="mt-2 text-2xl font-semibold tracking-[-0.04em] text-white sm:text-3xl">
-          The world, in context.
-        </h1>
-        <p className="mt-2 text-xs leading-relaxed text-[#aab5c5]">
-          Drag to rotate. Scroll or use the controls to zoom into terrain.
-        </p>
-      </div>
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-[#080608]/70 to-transparent" />
       <p id="world-globe-instructions" className="sr-only">
         Drag or swipe to rotate the globe. Use plus and minus to zoom from space
         into terrain, or press zero to reset the view. Tap or click a country to
@@ -1035,17 +1024,9 @@ export function WorldMap({
       <span className="sr-only" role="status" aria-live="polite">
         {viewAnnouncement}
       </span>
-      {statusLabel !== "Live" ? (
-        <div
-          className="pointer-events-none absolute left-5 top-28 z-10 max-w-[calc(100%-2.5rem)] truncate rounded-full border border-[#354258] bg-[#0a121d]/90 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-[#aab5c5] sm:left-auto sm:right-4 sm:top-4 sm:max-w-[420px]"
-          role="status"
-          aria-live="polite"
-        >
-          {statusLabel}
-        </div>
-      ) : null}
+      {statusLabel !== "Live" ? <span className="sr-only" role="status">{statusLabel}</span> : null}
       {mapError ? (
-        <div className="absolute inset-0 z-20 grid place-items-center bg-[#050a11]/95 px-6 text-center">
+        <div className="absolute inset-0 z-20 grid place-items-center bg-[#080608]/95 px-6 text-center">
           <div>
             <div className="text-3xl text-[#d36b7b]">!</div>
             <p className="mt-3 text-sm text-[#d4dbe5]">{mapError}</p>

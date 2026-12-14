@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildEventLinkCollection,
   countriesMentionedByEvent,
+  countHeadlineCountryMentions,
   countryCentersFromGeoJson,
 } from "@/lib/map-links";
 import {
@@ -54,6 +55,17 @@ const makeEvent = (headline: string, primaryCountry = "CN") =>
   }) satisfies Event;
 
 describe("multi-country map links", () => {
+  it("counts the longest matching country name and ignores the feed anchor", () => {
+    const directory: MapCountry[] = [
+      { mapId: "324", name: "Guinea", events: [] },
+      { mapId: "624", name: "Guinea-Bissau", events: [] },
+      { mapId: "140", name: "Central African Rep.", events: [] },
+    ];
+    expect(countHeadlineCountryMentions("Delegates arrive in Guinea-Bissau", directory)).toBe(1);
+    expect(countHeadlineCountryMentions("Guinea Bissau and Guinea agree to meet", directory)).toBe(2);
+    expect(countHeadlineCountryMentions("Delegates arrive for the summit", directory)).toBe(0);
+  });
+
   it("recognizes local names used for remote territories", () => {
     expect(
       textMatchesCountry(

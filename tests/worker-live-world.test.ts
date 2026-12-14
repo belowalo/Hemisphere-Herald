@@ -13,6 +13,26 @@ vi.mock("vinext/server/image-optimization", () => ({
 import worker from "../worker/index";
 
 describe("live world delivery", () => {
+  it("rejects malformed archive keys before contacting the collector", async () => {
+    const upstream = vi.fn();
+    vi.stubGlobal("fetch", upstream);
+    const env = { WORLD_PULSE_ORIGIN: "https://collector.example" } as never;
+    const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() };
+    const response = await worker.fetch(new Request("https://worldpulse.test/api/story-archive?scope=canada&key=invalid"), env, ctx);
+    expect(response.status).toBe(404);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+  it("proxies only known country names to the compact collector route", async () => {
+    const fetchMock = vi.fn(async () => Response.json({ countries: [{ countryName: "Canada" }] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const env = { WORLD_PULSE_ORIGIN: "https://collector.example" } as never;
+    const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() };
+    const response = await worker.fetch(new Request("https://worldpulse.test/api/live-news?scope=country-live&country=Canada"), env, ctx);
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledWith(new URL("https://collector.example/api/live-news?scope=country-live&country=Canada"), expect.anything());
+    expect((await worker.fetch(new Request("https://worldpulse.test/api/live-news?scope=country-live&country=unknown"), env, ctx)).status).toBe(404);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
   afterEach(() => {
     vi.unstubAllGlobals();
   });

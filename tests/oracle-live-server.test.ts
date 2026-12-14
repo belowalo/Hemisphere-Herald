@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { LiveArticle, MapNewsCountryPayload } from "../lib/types";
 import {
   bootstrapProgress,
+  collectorProgressHealthy,
+  countryFreshness,
   buildWorldPayload,
   enrichCountryFeed,
   mergeCountryFeed,
@@ -34,6 +36,52 @@ function state(): PersistedCollectorState {
 }
 
 describe("Oracle live server", () => {
+  it("does not let a fresh global update hide stale country records", () => {
+    const current = state();
+    current.updatedAt = new Date().toISOString();
+    current.countries.Canada = {
+      countryName: "Canada", available: true,
+      generatedAt: new Date(Date.now() - 3 * 60 * 60_000).toISOString(),
+      articles: [article("old")],
+    };
+    expect(countryFreshness(current, ["Canada"])).toEqual({
+      countryDataFresh: false, staleCountries: ["Canada"],
+    });
+  });
+
+  it("publishes the failed attempt separately while retaining the last successful stories", () => {
+    const current = state();
+    const lastSuccess = "2026-12-14T02:00:00Z";
+    const lastAttempt = "2026-12-14T03:01:00Z";
+    current.lastAttemptAt.Canada = lastAttempt;
+    current.failedCountryScans = { Canada: lastAttempt };
+    current.countries.Canada = {
+      countryName: "Canada",
+      generatedAt: lastSuccess,
+      available: true,
+      scan: { attempts: 3, succeeded: 2, matches: 2 },
+      articles: [
+        { ...article("older", "2026-12-14T00:10:00Z"), title: "Canada reports fiscal outlook" },
+        { ...article("latest", "2026-12-14T01:10:00Z"), title: "Canada announces national policy" },
+      ],
+    };
+    const [country] = buildWorldPayload(current, ["Canada"]).countries;
+    expect(country.generatedAt).toBe(lastSuccess);
+    expect(country.articles).toHaveLength(2);
+    expect(country.coverage).toEqual({
+      lastCheckedAt: lastAttempt,
+      scanStatus: "failed",
+      latestArticleAt: "2026-12-14T01:10:00.000Z",
+      usingRetainedArticles: true,
+    });
+  });
+
+  it("detects an individual stalled worker even while another worker progresses", () => {
+    const now = Date.now();
+    expect(collectorProgressHealthy(now, [{ startedAt: now - 121_000 }], now)).toBe(false);
+    expect(collectorProgressHealthy(now - 181_000, [], now)).toBe(false);
+    expect(collectorProgressHealthy(now, [{ startedAt: now - 10_000 }], now)).toBe(true);
+  });
   it("keeps current last-known-good stories when a provider scan is temporarily empty", () => {
     const current: MapNewsCountryPayload = {
       countryName: "Iran",

@@ -7,6 +7,7 @@ import {
   articleMatchesCountry,
   articleHeadlineMatchesCountry,
   handleLiveNews,
+  fetchProvider,
   isLikelyEnglishHeadline,
   isProviderErrorArticleTitle,
   parseBingNewsFeed,
@@ -40,6 +41,26 @@ afterEach(() => {
 });
 
 describe("worker live-news providers", () => {
+  it.each(["request", "body"])("bounds a stalled %s even when it ignores cancellation", async (stage) => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let signal: AbortSignal | undefined;
+    const fetchMock = vi.fn(async (_input, init) => {
+      signal = init?.signal;
+      if (stage === "request") return new Promise<Response>(() => undefined);
+      const response = new Response("pending");
+      response.text = () => new Promise<string>(() => undefined);
+      return response;
+    });
+    const result = fetchProvider({
+      name: "Stalled test feed", publisherUrl: "https://example.com/",
+      timeoutMs: 50, filterByCountry: false,
+      url: () => new URL("https://example.com/rss"), parse: () => [],
+    }, "global", null, [], fetchMock as typeof fetch);
+    await vi.advanceTimersByTimeAsync(51);
+    expect(await result).toMatchObject({ ok: false, articles: [], error: expect.stringContaining("deadline exceeded") });
+    expect(signal?.aborted).toBe(true);
+  });
   it("keeps English headlines and rejects clearly non-English headlines", () => {
     expect(
       isLikelyEnglishHeadline("Canada announces a new national housing plan"),

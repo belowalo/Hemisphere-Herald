@@ -96,6 +96,8 @@ function TestMap({
 }
 
 beforeEach(() => {
+  window.history.replaceState(null, "", "/");
+  window.localStorage.clear();
   vi.setSystemTime(new Date(generatedAt));
 });
 
@@ -107,6 +109,24 @@ afterEach(() => {
 });
 
 describe("Hemisphere Herald live country delivery", () => {
+  it("filters country coverage using the original language in a shared view", async () => {
+    window.history.replaceState(null, "", "/?country=124&lang=fr");
+    const french = { ...articleFor("Canada", "opens a new railway"), originalLanguage: "fr" };
+    const english = { ...articleFor("Canada", "updates its fisheries policy"), originalLanguage: "en" };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/countries.geojson") return geometryResponse();
+      return Response.json(liveWorld({ Canada: [french, english] }));
+    }));
+    render(<WorldPulseApp MapComponent={TestMap} />);
+    await screen.findByRole("heading", { name: french.title });
+    expect(screen.queryByRole("heading", { name: english.title })).toBeNull();
+    fireEvent.change(screen.getByRole("combobox", { name: "Filter by original language" }), {
+      target: { value: "en" },
+    });
+    expect(screen.getByRole("heading", { name: english.title })).toBeInTheDocument();
+    expect(window.location.search).toContain("lang=en");
+  });
+
   it("opens a country camera panel from the selected-country sidebar", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -161,13 +181,13 @@ describe("Hemisphere Herald live country delivery", () => {
 
     const panel = document.getElementById("country-news-panel");
     expect(panel).toHaveAttribute("aria-hidden", "false");
-    expect(panel?.parentElement).toHaveAttribute("data-panel-open", "true");
+    expect(panel?.closest(".country-news-layout")).toHaveAttribute("data-panel-open", "true");
 
     fireEvent.click(screen.getByRole("button", { name: "Hide news panel" }));
 
     expect(panel).toHaveAttribute("aria-hidden", "true");
     expect(panel).toHaveAttribute("inert");
-    expect(panel?.parentElement).toHaveAttribute("data-panel-open", "false");
+    expect(panel?.closest(".country-news-layout")).toHaveAttribute("data-panel-open", "false");
     expect(
       screen.getByRole("button", { name: "Show news panel" }),
     ).toBeInTheDocument();
@@ -176,7 +196,7 @@ describe("Hemisphere Herald live country delivery", () => {
 
     expect(panel).toHaveAttribute("aria-hidden", "false");
     expect(panel).not.toHaveAttribute("inert");
-    expect(panel?.parentElement).toHaveAttribute("data-panel-open", "true");
+    expect(panel?.closest(".country-news-layout")).toHaveAttribute("data-panel-open", "true");
   });
 
   it("loads the direct live-world index and never requests a snapshot", async () => {
@@ -316,6 +336,31 @@ describe("Hemisphere Herald live country delivery", () => {
         return url.includes("scope=country") || url.includes("fresh=1");
       }),
     ).toBe(false);
+  });
+
+  it("keeps the country selector and source links usable if WebGL fails", async () => {
+    function UnavailableMap({ onError }: WorldMapProps) {
+      useLayoutEffect(() => onError?.("WebGL is unavailable"), [onError]);
+      return null;
+    }
+
+    const iran = articleFor("Iran");
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/countries.geojson") return geometryResponse();
+      return Response.json(liveWorld({ Canada: [articleFor("Canada")], Iran: [iran] }));
+    }));
+    render(<WorldPulseApp MapComponent={UnavailableMap} />);
+
+    await screen.findByRole("heading", { name: "Globe unavailable" });
+    await screen.findByText("Live country index complete");
+    fireEvent.click(screen.getByRole("button", { name: /Choose country/ }));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search countries" }), { target: { value: "Iran" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Iran$/ }));
+
+    expect(screen.getByRole("heading", { name: "Iran" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: iran.title })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open Test Publisher source/i }))
+      .toHaveAttribute("href", iran.url);
   });
 
   it("filters loaded live stories without another world request", async () => {

@@ -1,10 +1,11 @@
+import { latestArticleTimestamp } from "@/lib/feed-status";
 import {
   buildLiveEvents,
   compareEventsBySignalStrength,
   mergeEventFeeds,
   rankEventsBySignalStrength,
 } from "@/lib/live-news";
-import { countriesMentionedByEvent } from "@/lib/map-links";
+import { countHeadlineCountryMentions, countriesMentionedByEvent } from "@/lib/map-links";
 import {
   countryNameNeedsDisambiguation,
   countrySearchTerms,
@@ -12,8 +13,10 @@ import {
 } from "@/lib/country-terms";
 import { calculateNewsSignal } from "@/lib/scoring";
 import type {
+  CountryCoverage,
   Event,
   LiveNewsPayload,
+  LiveWorldNewsPayload,
   MapCountry,
   MapNewsPayload,
   PreparedNewsFeed,
@@ -21,6 +24,7 @@ import type {
 } from "@/lib/types";
 
 export interface PreparedCountryFeed {
+  coverage?: CountryCoverage;
   error: null;
   events: Event[];
   loading: false;
@@ -131,6 +135,7 @@ export function applyDetectedGeography(
   const scoringInput = {
     ...event.scoringInput,
     affectedCountryCount: Math.max(1, affectedCountries.length),
+    mentionedCountryCount: countHeadlineCountryMentions(event.headline, countries),
   };
   const scoring = calculateNewsSignal(scoringInput);
   return {
@@ -151,7 +156,7 @@ export function applyDetectedGeography(
   };
 }
 
-function anchorEventToCountry(event: Event, country: MapCountry) {
+function anchorEventToCountry(event: Event, country: MapCountry, directory: MapCountry[]) {
   const identifier = country.iso2 ?? country.name;
   const affectedCountries = [
     ...new Set([...event.affectedCountries, identifier]),
@@ -159,6 +164,7 @@ function anchorEventToCountry(event: Event, country: MapCountry) {
   const scoringInput = {
     ...event.scoringInput,
     affectedCountryCount: Math.max(1, affectedCountries.length),
+    mentionedCountryCount: countHeadlineCountryMentions(event.headline, directory),
   };
   const scoring = calculateNewsSignal(scoringInput);
   return {
@@ -203,6 +209,12 @@ export function prepareWorldSnapshotFeeds(
       // publishing this record, so the browser should not filter it again.
       events: buildLiveEvents(livePayload, country),
       updatedAt: countryPayload.generatedAt,
+      coverage: countryPayload.coverage ?? {
+        lastCheckedAt: Date.parse(countryPayload.generatedAt) > 0 ? countryPayload.generatedAt : null,
+        scanStatus: "unknown",
+        latestArticleAt: latestArticleTimestamp(countryPayload.articles),
+        usingRetainedArticles: false,
+      },
       provider: "Hemisphere Herald",
       loading: false,
       error: null,
@@ -276,10 +288,7 @@ export function prepareCompleteWorldSnapshotFromFeeds(
   for (const country of countryDirectory) {
     const localFeed = localFeeds[country.name];
     const normalizedLocalEvents = (localFeed?.events ?? [])
-      // Local provider results have already been country-verified. Re-anchor
-      // them in constant time instead of scanning every event against every
-      // country name and alias again in the browser.
-      .map((event) => anchorEventToCountry(event, country))
+      .map((event) => anchorEventToCountry(event, country, countryDirectory))
       .filter(isRetainedStory);
     const latestLocalEvents = [...normalizedLocalEvents]
       .sort(compareEventsBySignalStrength)
@@ -293,6 +302,7 @@ export function prepareCompleteWorldSnapshotFromFeeds(
         ? mergeEventFeeds(latestLocalEvents, matchingGlobalEvents)
         : latestLocalEvents,
       updatedAt: localFeed?.updatedAt ?? generatedAt,
+      coverage: localFeed?.coverage,
       provider: "Hemisphere Herald \u00b7 minute world state",
       loading: false,
       error: null,
@@ -314,6 +324,7 @@ export function prepareCompleteWorldSnapshotFromFeeds(
     const scoringInput = {
       ...event.scoringInput,
       affectedCountryCount: Math.max(1, affectedCountries.length),
+      mentionedCountryCount: countHeadlineCountryMentions(event.headline, countryDirectory),
     };
     const scoring = calculateNewsSignal(scoringInput);
     return {
@@ -355,4 +366,26 @@ export function prepareCompleteWorldSnapshotFromFeeds(
     },
     countryFeeds,
   };
+}
+
+export function decodeLiveWorldView(
+  bytes: ArrayBuffer,
+  countries: MapCountry[],
+  latestGeneratedAt: string,
+) {
+  const live = JSON.parse(new TextDecoder().decode(bytes)) as LiveWorldNewsPayload;
+  if (
+    live?.scope !== "world-live" ||
+    !Array.isArray(live.countries) ||
+    !Array.isArray(live.global?.articles) ||
+    !Number.isFinite(Date.parse(live.generatedAt))
+  ) {
+    throw new Error("The live world feed is invalid.");
+  }
+  const availableCountries = new Set(live.countries.map((feed) => feed.countryName));
+  if (!countries.every((country) => availableCountries.has(country.name))) {
+    throw new Error("The live world feed is incomplete.");
+  }
+  if (Date.parse(live.generatedAt) <= Date.parse(latestGeneratedAt)) return null;
+  return buildLiveWorldView(live.global, live.countries, countries, live.generatedAt);
 }

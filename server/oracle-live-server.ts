@@ -1,3 +1,6 @@
+import { findArchivedReport, retainStoryArchive } from "../lib/story-archive";
+import { storyScope } from "../lib/story-links";
+import { COUNTRY_SCAN_FRESHNESS_MS, latestArticleTimestamp } from "../lib/feed-status";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -26,8 +29,11 @@ const EVENT_ENRICHMENTS_PER_REFRESH = 6;
 const EVENT_ENRICHMENT_CONCURRENCY = 2;
 const GLOBAL_REFRESH_MS = 5 * 60_000;
 const COUNTRY_RETRY_DELAY_MS = 750;
+const COUNTRY_DEADLINE_MS = 120_000;
+const COLLECTOR_IDLE_DEADLINE_MS = 180_000;
 const EXPECTED_EMPTY_COUNTRIES = new Set([
   "Fr. S. Antarctic Lands",
+  "Heard I. and McDonald Is.",
   "Siachen Glacier",
 ]);
 
@@ -40,6 +46,8 @@ export interface PersistedCollectorState {
   global: LiveNewsPayload | null;
   countries: Record<string, MapNewsCountryPayload>;
   lastAttemptAt: Record<string, string>;
+  failedCountryScans?: Record<string, string>;
+  archivedReports?: Record<string, LiveArticle[]>;
 }
 
 interface CollectorRuntime {
@@ -49,6 +57,8 @@ interface CollectorRuntime {
   cachedRevision: number;
   cachedWorldPayload: string | null;
   persistChain: Promise<void>;
+  lastCountryProgressAt: number;
+  activeCountries: Map<number, { countryName: string; startedAt: number }>;
 }
 
 interface CountryGeometry {
@@ -272,6 +282,7 @@ export function mergeCountryFeed(
     generatedAt: incoming?.generatedAt ?? current?.generatedAt ?? nowIso(),
     available: mergedArticles.length > 0,
     articles: mergedArticles,
+    scan: incoming?.scan ?? current?.scan,
   };
 }
 
@@ -315,6 +326,18 @@ export function buildWorldPayload(
         ...country,
         available: articles.length > 0,
         articles,
+        coverage: {
+          lastCheckedAt: state.lastAttemptAt[countryName] ?? null,
+          scanStatus: state.failedCountryScans?.[countryName]
+            ? "failed"
+            : !country.scan ? "unknown"
+            : country.scan.succeeded === 0 ? "failed"
+            : country.scan.succeeded < country.scan.attempts ? "partial" : "ok",
+          latestArticleAt: latestArticleTimestamp(articles),
+          usingRetainedArticles: articles.length > 0 && (
+            Boolean(state.failedCountryScans?.[countryName]) || country.scan?.matches === 0
+          ),
+        },
       };
     }),
   };
@@ -342,6 +365,27 @@ export function bootstrapProgress(
     completedCycleAt: state.completedCycleAt,
     globalGeneratedAt: state.global?.generatedAt ?? null,
   };
+}
+
+export function countryFreshness(
+  state: PersistedCollectorState,
+  countryNames: string[],
+  now = Date.now(),
+) {
+  const staleCountries = countryNames.filter((name) => {
+    const timestamp = Date.parse(state.countries[name]?.generatedAt ?? "");
+    return !Number.isFinite(timestamp) || now - timestamp > COUNTRY_SCAN_FRESHNESS_MS;
+  });
+  return { countryDataFresh: staleCountries.length === 0, staleCountries };
+}
+
+export function collectorProgressHealthy(
+  lastCountryProgressAt: number,
+  activeCountries: Iterable<{ startedAt: number }>,
+  now = Date.now(),
+) {
+  return now - lastCountryProgressAt <= COLLECTOR_IDLE_DEADLINE_MS &&
+    [...activeCountries].every(({ startedAt }) => now - startedAt <= COUNTRY_DEADLINE_MS);
 }
 
 async function loadCountryNames() {
@@ -391,7 +435,7 @@ async function loadState(dataPath: string) {
 async function persistState(runtime: CollectorRuntime, dataPath: string) {
   const payload = JSON.stringify(runtime.state);
   const temporaryPath = `${dataPath}.tmp`;
-  runtime.persistChain = runtime.persistChain.then(async () => {
+  runtime.persistChain = runtime.persistChain.catch(() => undefined).then(async () => {
     await mkdir(dirname(dataPath), { recursive: true });
     await writeFile(temporaryPath, payload, "utf8");
     await rename(temporaryPath, dataPath);
@@ -418,6 +462,10 @@ async function refreshGlobal(
   if (payload.scope !== "global" || !Array.isArray(payload.articles)) {
     throw new Error("Global refresh returned an invalid payload.");
   }
+  const archive = runtime.state.archivedReports ??= {};
+  archive.global = retainStoryArchive(archive.global ?? [], [
+    ...payload.articles.slice(0, 30), ...(runtime.state.global?.articles.slice(0, 30) ?? []),
+  ]);
   runtime.state.global = payload;
   markChanged(runtime);
   await persistState(runtime, dataPath);
@@ -437,17 +485,29 @@ async function refreshCountry(
   if (payload.scope !== "map" || !Array.isArray(payload.countries)) {
     throw new Error(`${countryName} refresh returned an invalid payload.`);
   }
-  const merged = mergeCountryFeed(
-    countryName,
-    runtime.state.countries[countryName],
-    payload.countries.find((country) => country.countryName === countryName),
+  const incoming = payload.countries.find((country) => country.countryName === countryName);
+  if (!incoming || incoming.scan?.succeeded === 0) {
+    throw new Error(`${countryName} could not reach a news provider.`);
+  }
+  const previous = runtime.state.countries[countryName];
+  const merged = mergeCountryFeed(countryName, previous, incoming);
+  const previousScan = Date.parse(runtime.state.countries[countryName]?.generatedAt ?? "");
+  // After an outage, restore current coverage for the whole world first.
+  // Normal subsequent passes resume deeper publisher enrichment.
+  const recovering = !Number.isFinite(previousScan) || Date.now() - previousScan > COUNTRY_SCAN_FRESHNESS_MS;
+  runtime.state.countries[countryName] = recovering ? merged : await enrichCountryFeed(
+    countryName, merged, runtime.state.cycleNumber, fetchImpl,
   );
-  runtime.state.countries[countryName] = await enrichCountryFeed(
-    countryName,
-    merged,
-    runtime.state.cycleNumber,
-    fetchImpl,
-  );
+  const archive = runtime.state.archivedReports ??= {};
+  archive[countryName] = retainStoryArchive(archive[countryName] ?? [], [
+    ...runtime.state.countries[countryName].articles, ...(previous?.articles ?? []),
+  ]);
+  console.log(JSON.stringify({
+    event: "country_refresh_completed", countryName,
+    generatedAt: merged.generatedAt,
+    articles: runtime.state.countries[countryName].articles.length,
+    recoveryScan: recovering,
+  }));
 }
 
 function countriesByOldestAttempt(runtime: CollectorRuntime) {
@@ -470,25 +530,34 @@ async function countryCollectorLoop(
     let completedSincePersist = 0;
     const workers = Array.from(
       { length: Math.max(1, Math.min(concurrency, queue.length)) },
-      async () => {
+      async (_, workerId) => {
         while (nextIndex < queue.length) {
           const countryName = queue[nextIndex];
           nextIndex += 1;
+          runtime.activeCountries.set(workerId, { countryName, startedAt: Date.now() });
           try {
             await refreshCountry(runtime, countryName, fetchImpl);
+            if (runtime.state.failedCountryScans) delete runtime.state.failedCountryScans[countryName];
           } catch (error) {
+            (runtime.state.failedCountryScans ??= {})[countryName] = nowIso();
             console.warn(JSON.stringify({
               event: "country_refresh_failed",
               countryName,
               error: error instanceof Error ? error.message : "unknown error",
             }));
           } finally {
+            runtime.activeCountries.delete(workerId);
+            runtime.lastCountryProgressAt = Date.now();
             runtime.state.lastAttemptAt[countryName] = nowIso();
             markChanged(runtime);
             completedSincePersist += 1;
             if (completedSincePersist >= 5) {
               completedSincePersist = 0;
-              await persistState(runtime, dataPath);
+              try {
+                await persistState(runtime, dataPath);
+              } catch (error) {
+                console.error(JSON.stringify({ event: "country_persist_failed", error: String(error) }));
+              }
             }
           }
           await delay(COUNTRY_RETRY_DELAY_MS);
@@ -572,12 +641,52 @@ function handleRequest(
   }
   const url = new URL(request.url ?? "/", "http://worldpulse.internal");
   const progress = bootstrapProgress(runtime.state, runtime.countryNames);
+  const freshness = countryFreshness(runtime.state, runtime.countryNames);
+  const collectorHealthy = collectorProgressHealthy(
+    runtime.lastCountryProgressAt,
+    runtime.activeCountries.values(),
+  );
   if (url.pathname === "/healthz") {
-    sendJson(response, 200, JSON.stringify({
-      status: progress.ready ? "ready" : "bootstrapping",
+    sendJson(response, collectorHealthy ? 200 : 503, JSON.stringify({
+      status: !collectorHealthy ? "stalled" : !progress.ready ? "bootstrapping" :
+        freshness.countryDataFresh ? "ready" : "recovering",
+      collectorHealthy,
+      ...freshness,
+      activeCountries: [...runtime.activeCountries.values()],
+      lastCountryProgressAt: new Date(runtime.lastCountryProgressAt).toISOString(),
       updatedAt: runtime.state.updatedAt,
       ...progress,
     }));
+    return;
+  }
+  if (url.pathname === "/api/story-archive") {
+    const scope = url.searchParams.get("scope");
+    const key = url.searchParams.get("key") ?? "";
+    const country = scope === "global" ? "global" : runtime.countryNames.find((name) => storyScope(name) === scope);
+    const article = country && /^[0-9a-f]{16}$/.test(key)
+      ? findArchivedReport(runtime.state.archivedReports?.[country] ?? [], key)
+      : undefined;
+    if (!article) {
+      sendJson(response, 404, JSON.stringify({ error: "Archived report unavailable." }));
+      return;
+    }
+    sendJson(response, 200, JSON.stringify({ article, countryName: country === "global" ? null : country }));
+    return;
+  }
+  if (url.pathname === "/api/live-news" && url.searchParams.get("scope") === "country-live") {
+    const country = url.searchParams.get("country") ?? "";
+    if (!runtime.countryNames.includes(country)) {
+      sendJson(response, 404, JSON.stringify({ error: "Unknown map country." }));
+      return;
+    }
+    if (!runtime.state.countries[country]) {
+      sendJson(response, 503, JSON.stringify({ error: "Country coverage is still loading." }));
+      return;
+    }
+    const index = buildWorldPayload(runtime.state, [country]);
+    index.global = { ...index.global, articles: index.global.articles.slice(0, 12) };
+    index.countries[0].articles = index.countries[0].articles.slice(0, 20);
+    sendJson(response, 200, JSON.stringify(index));
     return;
   }
   if (
@@ -612,10 +721,12 @@ function handleRequest(
       runtime.countryNames.length - expectedEmptyCountries.length;
     const diagnostics = {
       status:
-        progress.ready && !missingInhabitedCountries.length
+        progress.ready && collectorHealthy && freshness.countryDataFresh && !missingInhabitedCountries.length
           ? "healthy"
           : "degraded",
-      fresh: progress.ready,
+      fresh: progress.ready && freshness.countryDataFresh,
+      collectorHealthy,
+      ...freshness,
       generatedAt: runtime.state.updatedAt,
       liveIndexGeneratedAt: runtime.state.updatedAt,
       liveIndexBytes: Buffer.byteLength(payload),
@@ -636,6 +747,7 @@ function handleRequest(
 }
 
 export async function startOracleLiveServer(options: {
+  readOnly?: boolean;
   dataPath?: string;
   port?: number;
   concurrency?: number;
@@ -654,6 +766,8 @@ export async function startOracleLiveServer(options: {
     cachedRevision: 0,
     cachedWorldPayload: null,
     persistChain: Promise.resolve(),
+    lastCountryProgressAt: Date.now(),
+    activeCountries: new Map(),
   };
   const server = createServer((request, response) =>
     handleRequest(request, response, runtime),
@@ -669,8 +783,27 @@ export async function startOracleLiveServer(options: {
     concurrency,
     dataPath,
   }));
-  void globalCollectorLoop(runtime, fetchImpl, dataPath);
-  void countryCollectorLoop(runtime, fetchImpl, dataPath, concurrency);
+  if (options.readOnly) return { server, runtime };
+  const watchdog = setInterval(() => {
+    if (!collectorProgressHealthy(runtime.lastCountryProgressAt, runtime.activeCountries.values())) {
+      console.error(JSON.stringify({
+        event: "collector_watchdog_restart",
+        activeCountries: [...runtime.activeCountries.values()],
+        lastCountryProgressAt: runtime.lastCountryProgressAt,
+      }));
+      // systemd restarts the process. Termination also disposes of work that
+      // ignored cancellation, so retries cannot accumulate orphan requests.
+      process.exit(1);
+    }
+  }, 10_000);
+  watchdog.unref();
+  server.once("close", () => clearInterval(watchdog));
+  const fatalLoopFailure = (error: unknown) => {
+    console.error(JSON.stringify({ event: "collector_loop_failed", error: String(error) }));
+    process.exit(1);
+  };
+  void globalCollectorLoop(runtime, fetchImpl, dataPath).catch(fatalLoopFailure);
+  void countryCollectorLoop(runtime, fetchImpl, dataPath, concurrency).catch(fatalLoopFailure);
   return { server, runtime };
 }
 

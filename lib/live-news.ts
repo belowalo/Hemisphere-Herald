@@ -1,3 +1,4 @@
+import { countryCodeForName } from "./country-locale";
 import { calculateNewsSignal } from "./scoring";
 import { canonicalPublisherKey } from "./publisher-bias";
 import {
@@ -14,6 +15,7 @@ import type {
   LiveNewsPayload,
   MapCountry,
   NewsSource,
+  ReportingEvidence,
 } from "./types";
 
 const SUMMARY_BOILERPLATE =
@@ -45,13 +47,20 @@ function conciseEventSummary(
   fallback = "",
 ) {
   const normalizedHeadline = cleanFeedText(headline).toLowerCase();
+  const headlineTerms = new Set(occurrenceIdentityTokens(normalizedHeadline));
   const candidates = articles
     .map((article) => cleanFeedText(article.description ?? ""))
+    .map((description) =>
+      description.match(/^.*?[.!?](?:\s|$)/)?.[0]?.trim() ?? description,
+    )
     .filter(
       (description) =>
         description.length >= 35 &&
         !SUMMARY_BOILERPLATE.test(description) &&
-        description.toLowerCase() !== normalizedHeadline,
+        description.toLowerCase() !== normalizedHeadline &&
+        occurrenceIdentityTokens(description).some(
+          (term) => term.length >= 5 && headlineTerms.has(term),
+        ),
     )
     .sort((left, right) => {
       const leftComplete = /[.!?]$/.test(left) ? 1 : 0;
@@ -59,11 +68,7 @@ function conciseEventSummary(
       return rightComplete - leftComplete || left.length - right.length;
     });
   const candidate = candidates[0];
-  if (candidate) {
-    const firstSentence =
-      candidate.match(/^.*?[.!?](?:\s|$)/)?.[0]?.trim() ?? candidate;
-    return truncateSummary(firstSentence);
-  }
+  if (candidate) return truncateSummary(candidate);
   const cleanedFallback = cleanFeedText(fallback);
   if (cleanedFallback && !SUMMARY_BOILERPLATE.test(cleanedFallback)) {
     return truncateSummary(cleanedFallback);
@@ -949,30 +954,47 @@ function hasSharedTitlePhrase(left: string[], right: string[]) {
     .some((token, index) => rightPairs.has(`${token} ${left[index + 1]}`));
 }
 
-function articleSimilarity(left: LiveArticle, right: LiveArticle) {
-  return analyzedArticleSimilarity(
-    analyzeArticleSimilarity(left),
-    analyzeArticleSimilarity(right),
-  );
-}
-
 interface ArticleSimilarityAnalysis {
   category: Category;
   contextTokens: string[];
   publishedAt: number;
   titleTokens: string[];
+  titleEvidence: string[];
+}
+
+function headlineEvidence(words: string[]) {
+  const geographicWords = new Set<number>();
+  for (let start = 0; start < words.length; start += 1) {
+    for (let end = Math.min(start + 6, words.length); end > start + 1; end -= 1) {
+      if (!countryCodeForName(words.slice(start, end).join(" "))) continue;
+      for (let index = start; index < end; index += 1) geographicWords.add(index);
+      break;
+    }
+  }
+  return occurrenceIdentityTokens(
+    words.filter((_, index) => !geographicWords.has(index)).join(" "),
+  );
 }
 
 function analyzeArticleSimilarity(
   article: Pick<LiveArticle, "description" | "publishedAt" | "title">,
 ): ArticleSimilarityAnalysis {
+  // A scraped headline can contain a full article. Shape identity evidence
+  // from the leading headline-sized text so its body cannot anchor a merge.
+  const words = cleanFeedText(article.title).match(/[\p{L}\p{N}]+/gu)?.slice(0, 32) ?? [];
+  const title = words.join(" ");
+  let evidence: string[] | undefined;
   return {
     category: classifyLiveHeadline(article.title),
     contextTokens: occurrenceIdentityTokens(
-      `${article.title} ${article.description ?? ""}`,
+      `${title} ${(article.description ?? "").slice(0, 600)}`,
     ),
     publishedAt: Date.parse(article.publishedAt),
-    titleTokens: occurrenceIdentityTokens(article.title),
+    titleTokens: occurrenceIdentityTokens(title),
+    get titleEvidence() {
+      evidence ??= headlineEvidence(words);
+      return evidence;
+    },
   };
 }
 
@@ -981,27 +1003,30 @@ function analyzedArticleSimilarity(
   right: ArticleSimilarityAnalysis,
 ) {
   const title = tokenMetrics(left.titleTokens, right.titleTokens);
-  const context = tokenMetrics(left.contextTokens, right.contextTokens);
-  const sharedPhrase = hasSharedTitlePhrase(
+  if (title.common < 2) return 0;
+  const sharedPhrase = title.common >= 3 && hasSharedTitlePhrase(
     left.titleTokens,
     right.titleTokens,
   );
-
-  // A two-word place name such as "South Africa" is not enough to prove that
-  // two reports describe the same occurrence. Require another shared signal.
-  if (sharedPhrase && title.common >= 3) return 1;
-  if (title.common >= 3 && title.containment >= 0.38) {
-    return title.containment;
-  }
-  if (title.longCommon >= 2 && title.containment >= 0.3) {
-    return title.containment;
-  }
-  if (
-    title.common >= 2 &&
-    context.common >= 5 &&
-    context.containment >= 0.24
+  let similarity = 0;
+  if (sharedPhrase) {
+    similarity = 1;
+  } else if (
+    (title.common >= 3 && title.containment >= 0.38) ||
+    (title.longCommon >= 2 && title.containment >= 0.3)
   ) {
-    return Math.max(title.containment, context.containment);
+    similarity = title.containment;
+  } else {
+    const context = tokenMetrics(left.contextTokens, right.contextTokens);
+    if (context.common >= 5 && context.containment >= 0.24) {
+      similarity = Math.max(title.containment, context.containment);
+    }
+  }
+
+  // A country name supplies context. "Central African Republic" alone, for
+  // example, never connects a deportation story to a peacekeeping handover.
+  if (similarity && tokenMetrics(left.titleEvidence, right.titleEvidence).common) {
+    return similarity;
   }
   return 0;
 }
@@ -1022,45 +1047,18 @@ export function eventsDescribeSameOccurrence(left: Event, right: Event) {
   if (!Number.isFinite(timeDifference) || timeDifference > 96 * 3_600_000) {
     return false;
   }
-  const leftHeadlines = [
-    left.headline,
-    ...left.articles.map((article) => article.headline),
-  ];
-  const rightHeadlines = [
-    right.headline,
-    ...right.articles.map((article) => article.headline),
-  ];
-  const matchingPair = leftHeadlines.some((leftHeadline) =>
-    rightHeadlines.some(
-      (rightHeadline) =>
-        articleSimilarity(
-          {
-            id: "left",
-            title: leftHeadline,
-            url: "",
-            publisherName: "",
-            publisherUrl: "",
-            publishedAt: left.lastUpdatedAt,
-          },
-          {
-            id: "right",
-            title: rightHeadline,
-            url: "",
-            publisherName: "",
-            publisherUrl: "",
-            publishedAt: right.lastUpdatedAt,
-          },
-        ) > 0,
-      ),
-  );
-  const rightTokenSet = new Set(rightNormalized.split(" "));
-  return (
-    matchingPair &&
-    (left.category === right.category ||
-      leftNormalized
-        .split(" ")
-        .filter((token) => rightTokenSet.has(token)).length >= 4)
-  );
+  return analyzedArticleSimilarity(
+    analyzeArticleSimilarity({
+      title: left.headline,
+      publishedAt: left.lastUpdatedAt,
+    }),
+    analyzeArticleSimilarity({
+      title: right.headline,
+      publishedAt: right.lastUpdatedAt,
+    }),
+  ) > 0 && (left.category === right.category ||
+    tokenMetrics(leftNormalized.split(" "), rightNormalized.split(" ")).common >= 4);
+
 }
 
 export function classifyLiveHeadline(title: string): Category {
@@ -1185,10 +1183,14 @@ export function mergeCanonicalEvents(
     duplicateEvent.scoringInput.independentSourceCount,
     allArticles.length,
   );
-  const reporting = reportingTiming(allArticles);
+  const reportingEvidence = distinctOutletEvidence([
+    ...evidenceForEvent(canonicalEvent),
+    ...evidenceForEvent(duplicateEvent),
+  ]);
   const scoringInput = {
     independentSourceCount,
     affectedCountryCount: Math.max(1, affectedCountries.length),
+    mentionedCountryCount: canonicalEvent.scoringInput.mentionedCountryCount,
     ageHours: Math.min(
       canonicalEvent.scoringInput.ageHours,
       duplicateEvent.scoringInput.ageHours,
@@ -1196,18 +1198,9 @@ export function mergeCanonicalEvents(
     articleCount: Math.max(
       canonicalEvent.scoringInput.articleCount,
       duplicateEvent.scoringInput.articleCount,
-      reporting.articleCount,
+      allArticles.length,
     ),
-    coverageWindowHours: Math.max(
-      canonicalEvent.scoringInput.coverageWindowHours,
-      duplicateEvent.scoringInput.coverageWindowHours,
-      reporting.coverageWindowHours,
-    ),
-    articlesPerHour: Math.max(
-      canonicalEvent.scoringInput.articlesPerHour,
-      duplicateEvent.scoringInput.articlesPerHour,
-      reporting.articlesPerHour,
-    ),
+    ...reportingTiming(reportingEvidence),
   };
   const scoring = calculateNewsSignal(scoringInput);
   const normalizedHeadline = cleanFeedText(canonicalEvent.headline).toLowerCase();
@@ -1229,6 +1222,8 @@ export function mergeCanonicalEvents(
       })[0] ?? `${cleanFeedText(canonicalEvent.headline).replace(/[.!?]+$/, "")}.`;
   return {
     ...canonicalEvent,
+    matchedPublisherCount: independentSourceCount,
+    reportingEvidence,
     summary: truncateSummary(summary),
     geographicScope:
       affectedCountries.length > 1
@@ -1295,28 +1290,93 @@ function articleAgeHours(article: LiveArticle, reference: number) {
   return Math.max(0, (reference - published) / 3_600_000);
 }
 
-function reportingTiming(
-  articles: Array<Pick<LiveArticle, "publishedAt">>,
-) {
-  const timestamps = articles
-    .map((article) => Date.parse(article.publishedAt))
-    .filter(Number.isFinite)
-    .sort((left, right) => left - right);
-  if (timestamps.length <= 1) {
-    return {
-      articleCount: timestamps.length,
-      coverageWindowHours: 0,
-      articlesPerHour: 0,
-    };
+function evidenceUrl(url: string) {
+  try {
+    const canonical = new URL(url);
+    canonical.hash = "";
+    for (const name of [...canonical.searchParams.keys()]) {
+      if (/^(utm_|fbclid$|gclid$)/i.test(name)) canonical.searchParams.delete(name);
+    }
+    canonical.searchParams.sort();
+    return stableId(canonical.href);
+  } catch {
+    return url ? stableId(url) : "";
   }
-  const coverageWindowHours = Math.max(
-    1 / 60,
-    (timestamps.at(-1)! - timestamps[0]) / 3_600_000,
-  );
+}
+
+function evidenceFromLiveArticle(article: LiveArticle): ReportingEvidence {
+  const normalize = (text: string) => cleanFeedText(text).toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const title = normalize(article.originalTitle ?? article.title);
+  const description = normalize(article.originalDescription ?? article.description ?? "");
+  const excerpt = description.startsWith(title + " ")
+    ? description.slice(title.length + 1)
+    : description;
   return {
-    articleCount: timestamps.length,
+    publisher: canonicalPublisherKey(article.publisherName),
+    publishedAt: article.publishedAt,
+    urlKey: evidenceUrl(article.url),
+    excerptKey: excerpt !== title && excerpt.length >= 80 && excerpt.split(" ").length >= 12
+      ? stableId(excerpt)
+      : undefined,
+  };
+}
+
+function evidenceForEvent(event: Event): ReportingEvidence[] {
+  return event.reportingEvidence ?? event.articles.map((article) => ({
+    publisher: canonicalPublisherKey(article.source.publisherName),
+    publishedAt: article.publishedAt,
+    urlKey: evidenceUrl(article.originalUrl),
+  }));
+}
+
+function distinctOutletEvidence(evidence: ReportingEvidence[]) {
+  const outlets = new Map<string, ReportingEvidence>();
+  for (const report of evidence) {
+    const previous = outlets.get(report.publisher);
+    const time = Date.parse(report.publishedAt);
+    const previousTime = Date.parse(previous?.publishedAt ?? "");
+    if (!previous || (Number.isFinite(time) && (!Number.isFinite(previousTime) || time < previousTime)) ||
+      (time === previousTime && report.excerptKey && !previous.excerptKey)) {
+      outlets.set(report.publisher, report);
+    }
+  }
+  return [...outlets.values()];
+}
+
+function reportingTiming(evidence: ReportingEvidence[]) {
+  const origins = new Map<string, Set<ReportingEvidence>>();
+  for (const report of evidence) {
+    const keys = [
+      report.urlKey ? `url:${report.urlKey}` : "",
+      report.excerptKey ? `text:${report.excerptKey}` : "",
+    ].filter(Boolean);
+    const origin = new Set([report]);
+    for (const key of keys) {
+      for (const alias of origins.get(key) ?? []) origin.add(alias);
+    }
+    for (const alias of origin) {
+      if (alias.urlKey) origins.set(`url:${alias.urlKey}`, origin);
+      if (alias.excerptKey) origins.set(`text:${alias.excerptKey}`, origin);
+      origins.set(`outlet:${alias.publisher}`, origin);
+    }
+  }
+
+  const independentReports = [...new Set(origins.values())];
+  const timestamps = independentReports.flatMap((reports) => {
+    const dates = [...reports].map((report) => Date.parse(report.publishedAt)).filter(Number.isFinite);
+    return dates.length ? [Math.min(...dates)] : [];
+  });
+  const coverageWindowHours = timestamps.length > 1
+    ? (Math.max(...timestamps) - Math.min(...timestamps)) / 3_600_000
+    : 0;
+
+  return {
+    reportingOriginCount: independentReports.length,
     coverageWindowHours,
-    articlesPerHour: (timestamps.length - 1) / coverageWindowHours,
+    articlesPerHour: coverageWindowHours > 0
+      ? (timestamps.length - 1) / coverageWindowHours
+      : 0,
   };
 }
 
@@ -1344,26 +1404,15 @@ function clusterArticles(articles: LiveArticle[]) {
   );
   for (const article of chronological) {
     const articleAnalysis = analyses.get(article)!;
-    const cluster = clusters.find((candidate) =>
-      candidate.some(
-        (member) => {
-          const memberAnalysis = analyses.get(member)!;
-          const similarity = analyzedArticleSimilarity(
-            memberAnalysis,
-            articleAnalysis,
-          );
-          return (
-            Math.abs(
-              memberAnalysis.publishedAt - articleAnalysis.publishedAt,
-            ) <=
-              72 * 3_600_000 &&
-            similarity > 0 &&
-            (memberAnalysis.category === articleAnalysis.category ||
-              similarity >= 0.6)
-          );
-        },
-      ),
-    );
+    const cluster = clusters.find(([anchor]) => {
+      const anchorAnalysis = analyses.get(anchor)!;
+      const similarity = analyzedArticleSimilarity(anchorAnalysis, articleAnalysis);
+      return (
+        Math.abs(anchorAnalysis.publishedAt - articleAnalysis.publishedAt) <= 72 * 3_600_000 &&
+        similarity > 0 &&
+        (anchorAnalysis.category === articleAnalysis.category || similarity >= 0.6)
+      );
+    });
     if (cluster) cluster.push(article);
     else clusters.push([article]);
   }
@@ -1480,11 +1529,13 @@ export function buildLiveEvents(
       const youngestAge = Math.min(
         ...cluster.map((article) => articleAgeHours(article, reference)),
       );
+      const reportingEvidence = distinctOutletEvidence(cluster.map(evidenceFromLiveArticle));
       const scoringInput = {
         independentSourceCount: sources.size,
         affectedCountryCount: 1,
         ageHours: youngestAge,
-        ...reportingTiming(cluster),
+        articleCount: cluster.filter((article) => Number.isFinite(Date.parse(article.publishedAt))).length,
+        ...reportingTiming(reportingEvidence),
       };
       const scoring = calculateNewsSignal(scoringInput);
       const summary = conciseEventSummary(cluster, headline);
@@ -1494,6 +1545,8 @@ export function buildLiveEvents(
 
       return {
         id: eventId,
+        matchedPublisherCount: sources.size,
+        reportingEvidence,
         headline,
         summary,
         category: eventCategory,
@@ -1520,42 +1573,16 @@ export function enrichEventWithCoverage(
   event: Event,
   payload: LiveNewsPayload,
 ): Event {
-  const eventHeadlines = [
-    event.headline,
-    ...event.articles.map((article) => article.headline),
-  ];
-  const matchingCoverage = payload.articles.filter((article) =>
-    eventHeadlines.some((headline) => {
-      const headlineTokens = occurrenceIdentityTokens(headline);
-      const articleTokens = new Set(
-        occurrenceIdentityTokens(
-          `${article.title} ${article.description ?? ""}`,
-        ),
-      );
-      const shared = headlineTokens.filter((token) =>
-        articleTokens.has(token),
-      );
-      const distinctiveShared = shared.filter(
-        (token) => token.length >= 6,
-      ).length;
-      if (headlineTokens.length <= 4) {
-        return (
-          shared.length >= 3 ||
-          (shared.length >= 2 &&
-            distinctiveShared >= 1 &&
-            shared.length / Math.max(1, headlineTokens.length) >= 0.66)
-        );
-      }
-      return (
-        shared.length >= 4 ||
-        (shared.length >= 3 &&
-          shared.length / headlineTokens.length >= 0.4) ||
-        (shared.length >= 2 &&
-          distinctiveShared >= 1 &&
-          shared.length / headlineTokens.length >= 0.5)
-      );
-    }),
-  );
+  const anchor = analyzeArticleSimilarity({
+    title: event.headline,
+    description: event.summary,
+    publishedAt: event.lastUpdatedAt,
+  });
+  const matchingCoverage = payload.articles.filter((article) => {
+    const candidate = analyzeArticleSimilarity(article);
+    return Math.abs(candidate.publishedAt - anchor.publishedAt) <= 96 * 3_600_000 &&
+      analyzedArticleSimilarity(anchor, candidate) > 0;
+  });
   const combined = new Map<string, Article>();
   for (const article of event.articles) {
     combined.set(article.source.id, article);
@@ -1600,23 +1627,16 @@ export function enrichEventWithCoverage(
       Math.max(0, (Date.now() - Date.parse(article.publishedAt)) / 3_600_000),
     ),
   );
-  const reporting = reportingTiming(allArticles);
+  const reportingEvidence = distinctOutletEvidence([
+    ...evidenceForEvent(event),
+    ...matchingCoverage.map(evidenceFromLiveArticle),
+  ]);
   const scoringInput = {
     ...event.scoringInput,
     independentSourceCount: matchedPublisherCount,
     ageHours: newestAgeHours,
-    articleCount: Math.max(
-      event.scoringInput.articleCount,
-      reporting.articleCount,
-    ),
-    coverageWindowHours: Math.max(
-      event.scoringInput.coverageWindowHours,
-      reporting.coverageWindowHours,
-    ),
-    articlesPerHour: Math.max(
-      event.scoringInput.articlesPerHour,
-      reporting.articlesPerHour,
-    ),
+    articleCount: Math.max(event.scoringInput.articleCount, allArticles.length),
+    ...reportingTiming(reportingEvidence),
   };
   const scoring = calculateNewsSignal(scoringInput);
 
@@ -1628,6 +1648,7 @@ export function enrichEventWithCoverage(
       event.summary,
     ),
     matchedPublisherCount,
+    reportingEvidence,
     articles: visibleArticles,
     importanceScore: scoring.score,
     importanceLabel: scoring.label,
