@@ -33,7 +33,7 @@ body {
   overflow-x: hidden;
   background: var(--background);
   color: var(--ink);
-  font-family: var(--font-geist-sans), Arial, sans-serif;
+  font-family: Arial, Helvetica, sans-serif;
 }
 
 button,
@@ -143,7 +143,7 @@ select:focus-visible {
   padding: 0.75rem;
   color: #d4dbe5;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
-  font-family: var(--font-geist-sans), Arial, sans-serif;
+  font-family: Arial, Helvetica, sans-serif;
   pointer-events: none;
 }
 
@@ -199,7 +199,7 @@ select:focus-visible {
 .herald-masthead h1,
 .herald-country-title,
 .herald-headline {
-  font-family: Georgia, "Times New Roman", serif;
+  font-family: Arial, Helvetica, sans-serif;
   font-weight: 600;
   letter-spacing: -0.025em;
 }
@@ -394,7 +394,7 @@ button.herald-briefing-toggle {
   text-align: center;
 }
 
-.herald-map-fallback h2 { font: 600 1.5rem Georgia, serif; }
+.herald-map-fallback h2 { font: 600 1.5rem Arial, Helvetica, sans-serif; }
 .herald-map-fallback p { color: var(--muted); }
 
 .country-news-panel--drawer {

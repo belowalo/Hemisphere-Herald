@@ -124,6 +124,20 @@ describe("Hemisphere Herald live country delivery", () => {
     expect(screen.getByRole("button", { name: "Pause headline ticker" })).toBeInTheDocument();
   });
 
+  it("repeats short headline lists to fill wide viewports", async () => {
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(240);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/countries.geojson") return geometryResponse();
+      return Response.json(liveWorld({ Canada: [articleFor("Canada")] }));
+    }));
+    const view = render(<HemisphereHeraldApp MapComponent={TestMap} />);
+    await screen.findByRole("button", { name: "Pause headline ticker" });
+    await vi.waitFor(() => {
+      expect(view.container.querySelectorAll(".herald-briefing-copy").length).toBe(5);
+    });
+  });
+
   it("honors reduced motion and uses an identical live indicator for both media controls", async () => {
     vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {

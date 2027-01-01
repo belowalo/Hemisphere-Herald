@@ -1670,6 +1670,7 @@ export function BreakingNewsBar({ events, pending }: { events: Event[]; pending:
   const drag = useRef<{ id: number; startX: number; startScroll: number } | null>(null);
   const suppressClick = useRef(false);
   const [chosenMotion, setChosenMotion] = useState<boolean | null>(null);
+  const [copyCount, setCopyCount] = useState(1);
   const preferredMotion = useSyncExternalStore(
     subscribeToHeadlineMotion,
     headlineMotionPreference,
@@ -1697,7 +1698,7 @@ export function BreakingNewsBar({ events, pending }: { events: Event[]; pending:
       const elapsed = previousTime ? Math.min(time - previousTime, 50) : 0;
       previousTime = time;
       if (element.scrollLeft !== lastApplied) position = element.scrollLeft;
-      if (loopWidth > viewportWidth && !drag.current && !element.matches(":focus-visible, :has(:focus-visible)")) {
+      if (loopWidth > 0 && !drag.current && !element.matches(":focus-visible, :has(:focus-visible)")) {
         position = (position + elapsed * HEADLINE_SCROLL_PIXELS_PER_SECOND / 1000) % loopWidth;
         element.scrollLeft = position;
       }
@@ -1707,7 +1708,9 @@ export function BreakingNewsBar({ events, pending }: { events: Event[]; pending:
     const resize = () => {
       loopWidth = list.offsetWidth;
       viewportWidth = element.clientWidth;
-      const shouldMove = loopWidth > viewportWidth;
+      // Fill the viewport plus one complete loop, even on very wide screens.
+      setCopyCount(loopWidth > 0 ? Math.max(1, Math.ceil(viewportWidth / loopWidth)) : 1);
+      const shouldMove = loopWidth > 0;
       if (!shouldMove && frame) {
         window.cancelAnimationFrame(frame);
         frame = 0;
@@ -1750,7 +1753,7 @@ export function BreakingNewsBar({ events, pending }: { events: Event[]; pending:
     }
     const next = active.startScroll + distance;
     const width = firstList.current?.offsetWidth ?? 0;
-    if (width > element.clientWidth) {
+    if (width > 0) {
       element.scrollLeft = ((next % width) + width) % width;
     } else {
       element.scrollLeft = next;
@@ -1814,9 +1817,9 @@ export function BreakingNewsBar({ events, pending }: { events: Event[]; pending:
               <li>{pending ? "Loading headlines…" : "No latest headlines available"}</li>
             )}
           </ul>
-          {hasHeadlines ? (
-            <ul className="herald-briefing-copy" aria-hidden="true">{renderHeadlines(true)}</ul>
-          ) : null}
+          {hasHeadlines ? Array.from({ length: copyCount }, (_, index) => (
+            <ul key={index} className="herald-briefing-copy" aria-hidden="true">{renderHeadlines(true)}</ul>
+          )) : null}
         </div>
       </div>
       {hasHeadlines ? (
