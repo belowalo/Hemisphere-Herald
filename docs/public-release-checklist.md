@@ -34,7 +34,8 @@ Use this checklist during implementation. Check an item only when its full accep
 - [x] Run automated WCAG A/AA rules through WCAG 2.2 on the home view, open country picker, and Top Stories popup at 390px and 1440px. All six settled-state scans reported zero violations with Chromium, reduced motion, and WebGL disabled.
 - [ ] Verify field Core Web Vitals after a public rollout with sufficient traffic.
 - [x] Add local release checks and a release workflow. The build, typecheck, lint, tests, and production dependency checks passed locally in the last verified candidate.
-- [ ] Verify GitHub-hosted CI, staged recovery, and rollback. See [operations runbook](release-operations.md).
+- [x] Verify GitHub-hosted CI. [Build and regression checks passed](https://github.com/belowalo/Hemisphere-Herald/actions/runs/53090086233).
+- [ ] Verify staged recovery and rollback. See [operations runbook](release-operations.md).
 - [ ] Verify end-to-end HTTPS from Cloudflare to the collector and deploy the approved candidate. The last origin HTTPS probe timed out. See [defensive review](release-defense-review.md).
 
 ## Stage 4 · Infrastructure extensions

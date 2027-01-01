@@ -1,141 +1,50 @@
 # Hemisphere Herald
 
-Hemisphere Herald is a production-quality MVP for exploring recent world news through an interactive globe. Each country's color exactly matches the category color of its strongest active news signal. Clicking any mapped country opens the current server-indexed headlines, publisher links, timestamps, geographic scope, and a plain-language signal explanation.
+Explore news across **215 mapped countries and territories** on a 3D globe. Select a country to see its leading stories, compare publication times, and open the original reporting. Each country’s color shows the topic with the strongest coverage.
 
-The hosted site is driven by a continuously running Oracle Always Free news server. Two collector lanes rotate through all 215 mapped countries without waiting for site traffic, while a separate global collector refreshes every five minutes. Each country scan combines current Google News, Bing News, GDELT, and available regional feeds, and keeps last-known-good current articles through transient provider failures. The website reads the server's complete in-memory index through a thin same-origin Cloudflare proxy every minute; opening the site or selecting a country never starts provider work. There is no prepared-world object, scheduled Cloudflare Queue, D1 world index, or R2 snapshot in the delivery path.
+[**Open the live globe**](https://hemisphere-herald.belowalo2005.workers.dev/) · [Architecture](docs/architecture.md) · [Scoring study](docs/coverage-signal-replay.md) · [Release checks](https://github.com/belowalo/Hemisphere-Herald/actions/workflows/release-checks.yml)
 
-## Screenshots
+[![Hemisphere Herald globe artwork showing illuminated cities and connections across continents](public/og-globe.png)](https://hemisphere-herald.belowalo2005.workers.dev/)
 
-The [live Hemisphere Herald demo](https://hemisphere-herald.belowalo2005.workers.dev/) is the preferred preview. A social preview is available at `public/og-globe.png`; add product screenshots here when release snapshots are captured.
+## When six headlines tell one story
 
-## Architecture
+Six publishers carried a Tahiti travel story with overlapping excerpts. Counting each publisher separately inflated the coverage score. Grouping the shared text as one likely reporting origin brought the score **from 61 to 26**.
 
-- **Web:** Next.js 16, React 19, strict TypeScript, Tailwind CSS, a MapLibre satellite-and-terrain globe, local country geometry, and local capital coordinates.
-- **Hosted news API:** A same-origin Cloudflare Worker streams the complete world feed from the Oracle server and continues to serve the smaller on-demand metadata endpoints.
-- **Continuous live ingestion:** A restricted `systemd` service on an Oracle Always Free VM continuously scans all countries through public headline feeds and atomically persists last-known-good records for restart recovery.
-- **Reference API:** FastAPI, Pydantic validation, SQLAlchemy 2, and PostgreSQL remain available for local full-stack development.
-- **Local orchestration:** Docker Compose starts PostgreSQL, migrates and seeds the API, then starts the web app with health checks.
-- **Hosted preview:** The browser requests the Oracle server's live country index, loads the globe runtime and bundled geography in parallel, and refreshes the index every minute. Selecting a country reads the already-loaded server record and makes no provider request. Multi-provider ingestion, continuous retry rotation, and last-known-good records preserve reporting through upstream timeouts. Results are occurrence-matched and publisher-deduplicated. The breaking ticker moves continuously from right to left, every mapped country receives a capital marker or geographic-center fallback, and Live Situation presents twelve leading current global stories with article imagery when available. Live News is an on-demand directory of active broadcasts from established international newsrooms.
+That example comes from a [replay of 3,529 matched country and event pairs](docs/coverage-signal-replay.md). The [scoring model](docs/news-signal-scoring.md) weights estimated reporting origins (45%), sustained coverage (25%), freshness (20%), and countries named in the headline (10%).
 
-The web app lives at the repository root to preserve the hosting runtime's required structure. The branded Worker is the primary deployment. The existing [WorldPulse URL](https://worldpulse.belowalo2005.workers.dev/) remains available for backwards compatibility; legacy identifiers in the collector service, database, and API compatibility fields are intentionally retained to avoid a disruptive infrastructure migration. `apps/api` contains the backend. See [architecture.md](docs/architecture.md) for details.
+A high score means the available feeds show broad or sustained coverage. It cannot establish accuracy or editorial independence. Feeds vary by region, and automated grouping can merge unrelated stories.
 
-## Quick start with Docker
+## How a headline reaches the globe
 
-Requirements: Docker Desktop with Compose.
+| Stage | Implementation |
+| --- | --- |
+| Collect | A [TypeScript service](server/) scans country feeds in the background and refreshes global headlines every five minutes. It keeps recent results available during temporary provider outages. |
+| Deliver | A [Cloudflare Worker](worker/live-news.ts) serves the index through the site’s own domain. Selecting a country can use cached results without starting a new search across publishers. |
+| Rank | The [news processor](lib/live-news.ts) groups related headlines and [scores coverage](lib/scoring.ts) using feed metadata. |
+| Explore | [React and MapLibre](components/world-map-maplibre.tsx) draw country boundaries, capital markers and connections for selected stories. Capitals provide geographic context and may be far from the event. |
 
-```bash
-cp .env.example .env
-docker compose up --build
-```
+## Run locally
 
-Open:
+Use Node.js 22.13 or newer. From the repository root, run the following commands and open the URL printed by the development server.
 
-- Web: `http://localhost:3000`
-- API docs: `http://localhost:8000/docs`
-- Health check: `http://localhost:8000/health`
-
-The API container applies migrations and runs the idempotent demo seed command on startup.
-
-## Run services separately
-
-### Web
-
-Requires Node.js 22.13 or newer.
-
-```bash
-npm install
+~~~sh
+npm ci
 npm run dev
-```
+~~~
 
-Available quality commands:
+For the optional FastAPI and PostgreSQL stack, see the [development guide](docs/development.md). The hosted globe uses a separate live collector.
 
-```bash
-npm run lint
+## Tests and operations
+
+~~~sh
+npm ci --prefix server
 npm run typecheck
+npm run lint
 npm test
+python -B tests/collector-watchdog.test.py
 npm run build
-```
+~~~
 
-### API
+Run these after installing the web dependencies above. CI uses Python 3.13 for the watchdog tests. The [release runbook](docs/release-operations.md) covers dependency audits and the optional live country check.
 
-Requires Python 3.11 or newer and a running PostgreSQL instance.
-
-```bash
-cd apps/api
-python -m venv .venv
-.venv/Scripts/activate
-pip install -e ".[dev]"
-alembic upgrade head
-python -m worldpulse.seed
-uvicorn worldpulse.main:app --reload
-```
-
-On macOS/Linux, activate with `source .venv/bin/activate`.
-
-Run backend quality checks:
-
-```bash
-ruff check .
-ruff format --check .
-pytest
-```
-
-Create a future migration after changing the models:
-
-```bash
-alembic revision --autogenerate -m "describe change"
-alembic upgrade head
-```
-
-## Environment variables
-
-Copy `.env.example` to `.env`. Never commit real credentials.
-
-| Variable | Purpose | Default for local development |
-| --- | --- | --- |
-| `DATABASE_URL` | SQLAlchemy PostgreSQL connection | `postgresql+psycopg://worldpulse:worldpulse@localhost:5432/worldpulse` |
-| `CORS_ORIGINS` | Comma-separated allowed web origins | `http://localhost:3000` |
-| `NEXT_PUBLIC_API_URL` | Browser-facing API base URL | `http://localhost:8000/api/v1` |
-| `POSTGRES_DB` | Compose database name | `worldpulse` |
-| `POSTGRES_USER` | Compose database user | `worldpulse` |
-| `POSTGRES_PASSWORD` | Compose database password | `worldpulse` |
-
-## News signal scoring
-
-Hemisphere Herald calculates rather than hard-codes reporting-signal labels:
-
-- 45% estimated reporting origins
-- 25% sustained reporting momentum
-- 20% freshness over seven days
-- 10% countries mentioned in headlines
-
-Scores are clamped to 0–100. Labels are `Very strong` (75–100), `Strong` (55–74), `Building` (35–54), and `Early` (0–34). Shared URL or excerpt evidence can group multiple publishers into one reporting origin. Momentum discounts bursts shorter than two hours. The number describes available coverage. See the [coverage signal methodology](docs/news-signal-scoring.md).
-
-## Responsible presentation
-
-- Every event links to its underlying attributed sources.
-- Metadata summaries are short factual extracts from available feed descriptions and link directly to the underlying reporting.
-- Political reporting uses neutral interface language.
-- Timestamps, source counts, geographic scope, and affected countries are retained.
-- Countries with less digital reporting or fewer accessible sources may appear less active.
-- The map summary and live feeds retain canonical source links and publisher attribution.
-- Cross-border lines appear only after a story is selected and only when at least two countries are explicitly named in its headline evidence.
-- Capital markers are geographic reference points; they do not imply that an event happened in the capital.
-
-## Current limitations
-
-- Live coverage depends on the upstream RSS index and can be delayed, incomplete, or uneven across countries.
-- Headlines are clustered heuristically; they are not reviewed by a human editor.
-- No authentication, personalization, alerting, or editorial administration is included.
-- Event clustering and multilingual entity extraction remain heuristic rather than editorially reviewed.
-- News-signal thresholds require periodic regional and topic-level calibration against reviewed event samples.
-
-## Extensions requiring external services or editorial operations
-
-1. Add licensed news APIs and additional publisher-provided RSS feeds.
-2. Cluster articles into events with multilingual embeddings and human-review tooling.
-3. Add multilingual summaries, names, and search.
-4. Add editorial cache controls and per-provider freshness monitoring.
-5. Add ingestion observability, provenance audits, editorial overrides, and deployment automation.
-
-See [news-provider-interface.md](docs/news-provider-interface.md) for the integration boundary.
+[Provider interface](docs/news-provider-interface.md) · [Release checklist](docs/public-release-checklist.md) · [Verification notes](docs/public-release-progress.md)

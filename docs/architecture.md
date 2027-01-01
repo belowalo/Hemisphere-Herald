@@ -16,14 +16,15 @@ Browser
                  ├─ two continuous country collector lanes
                  ├─ five-minute global collector
                  ├─ public Google News, Bing, GDELT, and regional feeds
-                 ├─ atomic restart-recovery records
-                 └─ optional local reference stack
-                 └─ FastAPI
-                      ├─ query and serialization services
-                      ├─ deterministic scoring module
-                      ├─ NewsProvider interface
-                      └─ SQLAlchemy
-                           └─ PostgreSQL
+                 └─ atomic restart-recovery records
+
+Optional local reference stack
+  └─ FastAPI
+       ├─ query and serialization services
+       ├─ deterministic scoring module
+       ├─ NewsProvider interface
+       └─ SQLAlchemy
+            └─ PostgreSQL
 ```
 
 The web app is at the repository root because the deployable Sites runtime expects the application, worker entry point, and build output there. The backend is isolated in `apps/api`. This preserves a monorepo workflow without duplicating the web package.
