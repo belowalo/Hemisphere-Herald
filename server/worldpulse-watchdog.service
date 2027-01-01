@@ -1,0 +1,8 @@
+[Unit]
+Description=Recover Hemisphere Herald when country collection stalls
+After=worldpulse.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/worldpulse/server/collector-watchdog.py
+TimeoutStartSec=45
